@@ -1,4 +1,4 @@
-/* Life Tracker sync layer (v1.0.0).
+/* Life Tracker sync layer (v1.1.0: adds the finance dataset).
  * Stands in for the Claude artifact storage the app was written for (window.claude.use("db"/"user"/"downloads")),
  * so the app code itself is unchanged. Local-first: every document lives in IndexedDB on this device and the app
  * reads/writes it instantly; changes sync to Patrick's private Google Drive (Apps Script backend) on load, focus,
@@ -40,6 +40,7 @@
   function dsOf(p) {
     if (p.indexOf("lt-prefs/") === 0) return "prefs";
     var s = p.split("/");
+    if (s[3] === "finance") return "finance"; // private finance dataset (snapshot from the bank feed + Patrick's edits)
     if (s.length <= 4) return "tasks";
     if (s[3] === "epa") return "epa";
     if (/^orlog/.test(s[3])) return s[4] === "chunks" ? "orlogmedia" : "orlog";
@@ -309,7 +310,7 @@
     if (keyDlg) { if (msg) keyDlg.querySelector(".lt-err").textContent = msg; return; }
     keyDlg = document.createElement("div"); keyDlg.className = "lt-key-scrim";
     keyDlg.innerHTML = '<form class="lt-key" autocomplete="off"><h2>Connect Life Tracker</h2>' +
-      "<p>Paste your Life Tracker key once. It stays on this device and links the app to your Google Drive copy of your tasks, EPAs and OR Log.</p>" +
+      "<p>Paste your Life Tracker key once. It stays on this device and links the app to your Google Drive copy of your tasks, EPAs, OR Log and finances.</p>" +
       '<input type="password" name="k" placeholder="Life Tracker key" aria-label="Life Tracker key" required>' +
       '<p class="lt-err" role="alert"></p><div class="lt-row"><button class="lt-btn primary" type="submit">Connect</button>' +
       (key ? '<button class="lt-btn" type="button" data-a="cancel">Cancel</button>' : "") + "</div></form>";

@@ -1,9 +1,9 @@
 /* Life Tracker service worker. Caches the app shell and its CDN libraries so the app opens offline.
  * Never caches your data: sync calls to Google (script.google.com) always go to the network. */
-const VERSION = "50adf132eb";
+const VERSION = "1e44a83aae";
 const SHELL_CACHE = "lt-shell-" + VERSION;
 const RUNTIME_CACHE = "lt-runtime-v1";
-const SHELL = ["./", "index.html", "lt-sync.js", "manifest.webmanifest", "icons/apple-touch-icon.png", "icons/favicon-64.png", "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-192.png", "icons/maskable-512.png"];
+const SHELL = ["./", "index.html", "lt-sync.js", "finance.js", "finance.css", "manifest.webmanifest", "icons/apple-touch-icon.png", "icons/favicon-64.png", "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-192.png", "icons/maskable-512.png"];
 const CDN = ["https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js", "https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js", "https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.umd.js"];
 const CDN_HOSTS = ["cdnjs.cloudflare.com", "cdn.jsdelivr.net", "fonts.googleapis.com", "fonts.gstatic.com"];
 

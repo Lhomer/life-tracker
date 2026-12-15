@@ -1,0 +1,33 @@
+/* Research section (classes start with rs-; reuses fin-* building blocks). App colour tokens, light and dark. */
+.rs .rs-group { display: flex; flex-direction: column; gap: 10px; }
+.rs .rs-gh { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.rs .rs-gh h2 { margin: 0; font: 600 18px/1.2 var(--font-display); letter-spacing: -.01em; }
+.rs .rs-gh .fin-cap { flex: 1; font-size: 12.5px; color: var(--muted); }
+.rs .rs-count { font: 500 12px var(--font-mono); color: var(--muted); background: var(--surface-2); border-radius: 99px; padding: 2px 7px; vertical-align: 2px; }
+.rs .rs-cards { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 720px) { .rs .rs-cards { grid-template-columns: 1fr; } }
+.rs .rs-card { gap: 8px; border-left: 4px solid var(--line-strong); }
+.rs .rs-card.rs-active { border-left-color: var(--ok); }
+.rs .rs-card.rs-waiting { border-left-color: var(--warn); }
+.rs .rs-card.rs-done, .rs .rs-card.rs-paused { border-left-color: var(--line-strong); }
+.rs .rs-head { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; background: none; border: 0; padding: 0; text-align: left; color: inherit; width: 100%; cursor: pointer; }
+.rs .rs-title { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.rs .rs-title h3 { font-size: 15.5px; line-height: 1.3; }
+.rs .rs-badges { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
+.rs .rs-badges .fin-badge { margin-left: 0; }
+.rs .rs-stage, .rs .rs-next, .rs .rs-wait, .rs .rs-due, .rs .rs-row { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 8px; font-size: 13.5px; line-height: 1.45; }
+.rs .rs-k { font: 500 10.5px/1.9 var(--font-mono); text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.rs .rs-next ul { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 3px; }
+.rs .rs-unclear { color: var(--warn); font-weight: 500; }
+.rs .rs-due .fin-badge { margin-left: 4px; }
+.rs .rs-more { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.rs .rs-dates { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.rs .rs-dates dt { font-weight: 500; }
+.rs .rs-dates dd { margin: 0; color: var(--fg); }
+.rs .rs-dates small { display: block; color: var(--muted); font-size: 11.5px; }
+.rs .rs-id { font-size: 12px; word-break: break-all; }
+.rs .rs-links { display: flex; flex-wrap: wrap; gap: 6px; }
+.rs .rs-link { display: inline-flex; align-items: center; font-size: 12.5px; font-weight: 500; padding: 5px 10px; border-radius: 99px; background: var(--accent-soft); color: var(--accent-text); text-decoration: none; }
+.rs .rs-link:hover { text-decoration: underline; }
+.rs .rs-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 6px; }
+.rs footer { color: var(--muted); font-size: 12px; text-align: center; }

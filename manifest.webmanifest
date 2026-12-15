@@ -2,7 +2,7 @@
   "id": "./",
   "name": "Life Tracker",
   "short_name": "Life Tracker",
-  "description": "Patrick's tasks, EPAs, OR Log and finances",
+  "description": "Patrick's tasks, EPAs, OR Log, finances and research",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

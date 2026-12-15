@@ -175,6 +175,50 @@
     return { months: n, done: b <= 0.005 ? addMonths(ym, -1) : null, interest };
   }
 
+  /* NSLSC student loan: reference numbers (from Patrick's NSLSC page) + payment history, both from the private snapshot.
+     Balance after the as-of date = as-of balance − payment × NSLSC debits posted after the last payment.
+     If fewer debits show up than scheduled due dates have passed (e.g. the CIBC connection is down), the scheduled count is used and labelled estimated. */
+  function addMonthsDate(iso, n) {
+    const [y, m, d] = iso.split("-").map(Number), t = new Date(y, m - 1 + n, 1), ym = isoOf(t).slice(0, 7);
+    return ym + "-" + pad(Math.min(d, dim(ym)));
+  }
+  function studentLoan(M) {
+    const L = M.ref.studentLoan;
+    if (!L || !(L.payment > 0)) return null;
+    const now = M.now, pay = Number(L.payment), last = L.lastPayment || L.asOf;
+    const seen = {};
+    (M.meta.studentLoanPayments || []).forEach((p) => { seen[p.id || p.d] = { id: p.id, d: p.d, a: Math.abs(Number(p.a) || pay) }; });
+    M.tx.forEach((t) => { if (t.a < 0 && /PREAUTHORIZED DEBIT NSLSC/i.test(t.raw || "") && !seen[t.id]) seen[t.id] = { id: t.id, d: t.d, a: -t.a }; });
+    const history = Object.values(seen).sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : 0));
+    const posted = history.filter((p) => p.d > last && p.d <= now);
+    const sched = [];
+    for (let k = 0; k < 600; k++) { const d = addMonthsDate(L.nextDue, k); if (d > now) break; if (d > last) sched.push(d); }
+    const acct = M.acctBy[L.acct];
+    const cibcStale = !!(acct && acct.stale) || (M.meta.connections || []).some((c) => /cibc/i.test(c.inst || "") && c.status !== "active");
+    const estimated = now > L.asOf && sched.length > posted.length;
+    const count = estimated ? sched.length : posted.length;
+    const balance = Math.max(0, Math.round((Number(L.balance) - pay * count) * 100) / 100);
+    const original = Number(L.original) || 0, paid = Math.max(0, original - balance);
+    const left = balance > 0.005 ? Math.ceil(balance / pay - 1e-9) : 0;
+    // next payment: first scheduled due date after the last payment not yet covered by a posted debit (or, if estimated, not yet passed)
+    let next = null, nextAmt = 0;
+    if (balance > 0.005) {
+      const covered = posted.slice();
+      for (let k = 0; k < 600; k++) {
+        const d = addMonthsDate(L.nextDue, k); if (d <= last) continue;
+        const i = covered.findIndex((p) => Math.abs(daysBetween(d, p.d)) <= 6);
+        if (i >= 0) { covered.splice(i, 1); continue; }
+        if (estimated && d <= now) continue;
+        next = d; break;
+      }
+      nextAmt = Math.min(pay, balance);
+    }
+    const payoffDate = left && next ? addMonthsDate(next, left - 1) : null;
+    const finalPay = left ? Math.round((balance - pay * (left - 1)) * 100) / 100 : 0;
+    return { L, history, posted, sched, estimated, cibcStale, balance, original, paid, pctPaid: original ? paid / original : 0, left, next, nextAmt,
+      payoffDate, finalPay, pay };
+  }
+
   /* ---------- small components ---------- */
   function Ring({ value, max, size, tone, label, sub, light }) {
     const s = size || 56, w = s > 70 ? 7 : 5, r = (s - w) / 2, c = 2 * Math.PI * r, f = clamp(value / (max || 10), 0, 1);
@@ -580,6 +624,57 @@
     </div>`;
   }
 
+  /* ---------- NSLSC student loan ---------- */
+  function StudentLoanView({ M }) {
+    const S = studentLoan(M);
+    if (!S) return html`<div className="or-panel"><div className="fin-card fin-empty"><span className="fin-ico">🎓</span><span>No student loan details yet.</span></div></div>`;
+    const L = S.L, longDate = (d) => shortDate(d) + ", " + d.slice(0, 4), loc = M.ref.loan || {};
+    const histTotal = sum(S.history, (p) => p.a);
+    const canadaLeft = Math.max(0, Math.round((Number(L.canadaOwing || 0) - (Number(L.balance) - S.balance)) * 100) / 100);
+    return html`<div className="or-panel">
+      <section className="fin-card fin-hero" aria-label="Student loan balance">
+        <div className="fin-hero-row">
+          <div><p className="fin-lbl">Amount left${S.estimated ? " · estimated" : ""}</p>
+            <div className="fin-big fin-num">${fmt(S.balance, 2)}</div>
+            <p className="fin-cap">${L.type} · ${L.lender} loan ${L.loanNumber} · ${L.status}</p></div>
+          <${Ring} value=${S.pctPaid * 10} max=${10} size=${86} light label=${pct(S.pctPaid)} sub="paid" />
+        </div>
+        <${Bar} value=${S.paid} max=${S.original} thick />
+        <div className="fin-sum"><span className="fin-cap">${fmt(S.paid, 2)} paid off since repayment started</span>
+          <span className="fin-cap">of ${fmt(S.original, 2)} original</span></div>
+      </section>
+      ${S.estimated ? html`<div className="fin-flag warn"><span>⏳</span><div><b>Balance is estimated</b><span>${S.sched.length} scheduled payment${S.sched.length > 1 ? "s" : ""} since ${longDate(L.lastPayment)} ${S.sched.length > 1 ? "have" : "has"} come due, but only ${S.posted.length} NSLSC debit${S.posted.length === 1 ? "" : "s"} ${S.posted.length === 1 ? "shows" : "show"} in your bank data${S.cibcStale ? " (the CIBC connection needs reconnecting)" : ""}. The balance assumes the scheduled payments went through.</span></div></div>` : null}
+      <div className="fin-grid four">
+        <div className="fin-card fin-tile"><p className="fin-lbl">Next payment</p><div className="fin-mid fin-num">${S.next ? fmt(S.nextAmt, 2) : "—"}</div><p className="fin-cap">${S.next ? "due " + longDate(S.next) : "Loan paid off"}</p></div>
+        <div className="fin-card fin-tile"><p className="fin-lbl">Projected payoff</p><div className="fin-mid">${S.payoffDate ? monthName(S.payoffDate.slice(0, 7)) : "Paid off"}</div><p className="fin-cap">${S.left ? S.left + " payment" + (S.left > 1 ? "s" : "") + " left" + (S.payoffDate ? " · last on " + shortDate(S.payoffDate) : "") : ""}</p></div>
+        <div className="fin-card fin-tile"><p className="fin-lbl">Interest rate</p><div className="fin-mid fin-num">${L.canadaRate}%</div><p className="fin-cap">${fmt(L.dailyInterest || 0, 2)} interest per day</p></div>
+        <div className="fin-card fin-tile"><p className="fin-lbl">Payment</p><div className="fin-mid fin-num">${fmt(S.pay, 2)}</div><p className="fin-cap">${L.frequency} · ${L.method}</p></div>
+      </div>
+      <section className="fin-card"><h3>🎓 Loan details<span className="fin-sp"></span><span className="fin-badge ok">${L.status}</span></h3>
+        <dl className="fin-kv">
+          <dt>Amount owing${S.estimated ? " (estimated)" : ""}</dt><dd>${fmt(S.balance, 2)}</dd>
+          <dt>Canada Student Loan portion</dt><dd>${fmt(canadaLeft, 2)} at ${L.canadaRate}%</dd>
+          <dt>Ontario portion</dt><dd>${fmt(L.ontarioOwing || 0, 2)}</dd>${Number(L.ontarioOwing || 0) === 0 && L.ontarioRate != null ? html`<${React.Fragment}><dt></dt><dd className="fin-mut" style=${{ fontSize: 12 }}>Ontario rate ${L.ontarioRate}%, not applicable</dd></${React.Fragment}>` : null}
+          <dt>Original repayment amount</dt><dd>${fmt(S.original, 2)}</dd>
+          <dt>Repayment started</dt><dd>${longDate(L.repayStart)}</dd>
+          <dt>Paid from</dt><dd>${L.acctLabel}</dd>
+          <dt>Last payment on NSLSC record</dt><dd>${fmt(S.pay, 2)} · ${longDate(L.lastPayment)}</dd>
+          <dt>NSLSC estimate</dt><dd>${L.remainingMonthsNslsc} months left (as of ${shortDate(L.asOf)})</dd>
+          ${S.left && Math.abs(S.finalPay - S.pay) > 0.005 ? html`<${React.Fragment}><dt>Final payment</dt><dd>${fmt(S.finalPay, 2)}</dd></${React.Fragment}>` : null}
+        </dl>
+        <p className="fin-cap">NSLSC figures are from your loan page, correct as of ${longDate(L.asOf)}. After that, the balance drops by ${fmt(S.pay, 2)} for each NSLSC debit that posts.</p>
+      </section>
+      <div className="fin-flag info"><span>💡</span><div><b>This loan is interest-free</b><span>It charges ${L.canadaRate}% interest, so extra money does more on the Scotia student line${loc.rate ? ", which charges " + loc.rate + "%" : ""}. Keep paying this one at ${fmt(S.pay, 2)}/month and put spare payments toward the student line first.</span></div></div>
+      <section className="fin-card"><h3>Payment history<span className="fin-sp"></span><span className="fin-num" style=${{ fontSize: 14 }}>${S.history.length} payments · ${fmt(histTotal, 2)}</span></h3>
+        <div className="fin-list">${S.history.map((p) => html`<div key=${p.id || p.d} className="fin-li"><span className="fin-ico">🎓</span>
+          <span className="fin-main"><span className="fin-t">NSLSC pre-authorized debit</span><span className="fin-s">${dayLabel(p.d)}, ${p.d.slice(0, 4)} · ${L.acctLabel}</span></span>
+          <span className="fin-amt">${fmt(p.a, 2)}</span></div>`)}
+          ${!S.history.length ? html`<p className="fin-cap">No NSLSC debits found in your bank data yet.</p>` : null}</div>
+        <p className="fin-cap">Every "PREAUTHORIZED DEBIT NSLSC" from your CIBC history. Payments come out at month end or on the 1st, so some months show two and others none.</p>
+      </section>
+    </div>`;
+  }
+
   /* ---------- Bills & subscriptions ---------- */
   function BillsView({ M, onToggleCancel }) {
     const bills = M.meta.bills || [], cancelled = M.billsPrefs.cancelled || {};
@@ -676,7 +771,7 @@
   }
 
   /* ---------- the section ---------- */
-  const VIEWS = [["overview", "Overview"], ["budget", "Budget"], ["tx", "Transactions"], ["trends", "Trends"], ["accounts", "Accounts"], ["bills", "Bills"], ["goals", "Goals"]];
+  const VIEWS = [["overview", "Overview"], ["budget", "Budget"], ["tx", "Transactions"], ["trends", "Trends"], ["accounts", "Accounts"], ["loan", "Student Loan"], ["bills", "Bills"], ["goals", "Goals"]];
   function FinanceSection({ active }) {
     const store = useFinanceStore();
     const [now, setNow] = useState(today());
@@ -710,6 +805,7 @@
     else if (view === "tx") body = html`<${TxView} M=${M} filter=${filter} setFilter=${setFilter} openTx=${openTx} onAdd=${() => setDlg({ type: "add" })} />`;
     else if (view === "trends") body = html`<${TrendsView} M=${M} month=${month} setMonth=${setMonth} />`;
     else if (view === "accounts") body = html`<${AccountsView} M=${M} onSettings=${() => setDlg({ type: "settings" })} />`;
+    else if (view === "loan") body = html`<${StudentLoanView} M=${M} />`;
     else if (view === "bills") body = html`<${BillsView} M=${M} onToggleCancel=${(id, on) => { const c = Object.assign({}, M.billsPrefs.cancelled || {}); if (on) c[id] = true; else delete c[id]; store.save("user", "bills", Object.assign({}, M.billsPrefs, { cancelled: c, at: Date.now() })).then(() => say(on ? "Marked to cancel" : "Kept"), fail); }} />`;
     else if (view === "goals") body = html`<${GoalsView} M=${M} onEdit=${(g) => setDlg({ type: "goal", g })} onAddMoney=${(g) => setDlg({ type: "money", g })} />`;
     else body = html`<${Overview} M=${M} go=${go} openTx=${openTx} />`;

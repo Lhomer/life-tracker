@@ -92,6 +92,7 @@
       const m = st.manual[id]; if (!m || !m.d) return;
       tx.push({ id: "m-" + id, mid: id, d: m.d, a: -Number(m.amount || 0), acct: "manual", n: m.n || "Manual entry", k: "spend", c: catBy[m.c] ? m.c : "misc", manual: 1, note: m.note || "" });
     });
+    tx = tx.filter((t) => !/^cibc|^mortgage/.test(t.acct || ""));  // CIBC isn't tracked (standing rule, Dec 15, 2026)
     tx = tx.map((t) => {
       const o = st.overrides[t.id];
       if (!o) return t;
@@ -148,20 +149,16 @@
   }
 
   function balances(M) {
-    const A = M.meta.accounts || [], s = M.settings;
+    // CIBC accounts (chequing, Visa, mortgage, CIBC investments) are not tracked; investments are mostly at Wealthsimple (not linked).
+    const A = M.meta.accounts || [];
     const pick = (t) => A.filter((a) => a.type === t);
     const cash = sum(pick("cash"), (a) => a.balance || 0);
     const cards = sum(pick("card"), (a) => a.balance || 0);
     const invest = sum(pick("invest"), (a) => a.balance || 0);
     const loc = sum(pick("loan"), (a) => a.balance || 0);
-    const mtg = pick("mortgage")[0];
-    const mpay = mtg && mtg.minPay ? mtg.minPay : 0;
-    const share = s.mortgageShare != null && s.mortgageShare !== "" ? Number(s.mortgageShare) / 100 : (mpay && M.ref.mortgage ? M.ref.mortgage.share / mpay : 0.5);
-    const mtgShare = mtg ? (mtg.balance || 0) * share : 0;
-    const home = Number(s.homeValue || 0) * share;
-    const owed = cards + loc + mtgShare;
-    const net = cash + invest - cards - loc + (home ? home - mtgShare : 0);
-    return { cash, cards, invest, loc, mtg, share, mtgShare, home, owed, net };
+    const owed = cards + loc;
+    const net = cash + invest - cards - loc;
+    return { cash, cards, invest, loc, owed, net };
   }
 
   /* Student line payoff: interest accrues monthly; pay P/month through training, S/month after, optional lump sum now. */
@@ -176,47 +173,41 @@
   }
 
   /* NSLSC student loan: reference numbers (from Patrick's NSLSC page) + payment history, both from the private snapshot.
-     Balance after the as-of date = as-of balance − payment × NSLSC debits posted after the last payment.
-     If fewer debits show up than scheduled due dates have passed (e.g. the CIBC connection is down), the scheduled count is used and labelled estimated. */
-  function addMonthsDate(iso, n) {
-    const [y, m, d] = iso.split("-").map(Number), t = new Date(y, m - 1 + n, 1), ym = isoOf(t).slice(0, 7);
-    return ym + "-" + pad(Math.min(d, dim(ym)));
+     Standing rule (Dec 15, 2026): each payment is assumed made on its scheduled date (month end, or the next business day
+     when month end falls on a weekend). Balance = as-of balance − payment × scheduled payments due after the as-of date. */
+  function scheduledDue(ym) {
+    const d = new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0);
+    while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() + 1);
+    return isoOf(d);
   }
   function studentLoan(M) {
     const L = M.ref.studentLoan;
     if (!L || !(L.payment > 0)) return null;
-    const now = M.now, pay = Number(L.payment), last = L.lastPayment || L.asOf;
-    const seen = {};
-    (M.meta.studentLoanPayments || []).forEach((p) => { seen[p.id || p.d] = { id: p.id, d: p.d, a: Math.abs(Number(p.a) || pay) }; });
-    M.tx.forEach((t) => { if (t.a < 0 && /PREAUTHORIZED DEBIT NSLSC/i.test(t.raw || "") && !seen[t.id]) seen[t.id] = { id: t.id, d: t.d, a: -t.a }; });
-    const history = Object.values(seen).sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : 0));
-    const posted = history.filter((p) => p.d > last && p.d <= now);
+    const now = M.now, pay = Number(L.payment), asOf = L.asOf;
     const sched = [];
-    for (let k = 0; k < 600; k++) { const d = addMonthsDate(L.nextDue, k); if (d > now) break; if (d > last) sched.push(d); }
-    const acct = M.acctBy[L.acct];
-    const cibcStale = !!(acct && acct.stale) || (M.meta.connections || []).some((c) => /cibc/i.test(c.inst || "") && c.status !== "active");
-    const estimated = now > L.asOf && sched.length > posted.length;
-    const count = estimated ? sched.length : posted.length;
-    const balance = Math.max(0, Math.round((Number(L.balance) - pay * count) * 100) / 100);
+    for (let k = 0; k < 600; k++) {
+      const d = k === 0 ? L.nextDue : scheduledDue(addMonths(L.nextDue.slice(0, 7), k));
+      if (d > now) break;
+      if (d > asOf) sched.push(d);
+    }
+    const captured = (M.meta.studentLoanPayments || []).filter((p) => !p.scheduled && p.d <= asOf)
+      .map((p) => ({ id: p.id || p.d, d: p.d, a: Math.abs(Number(p.a) || pay), scheduled: false }));
+    const history = captured.concat(sched.map((d) => ({ id: "sched-" + d, d, a: pay, scheduled: true })))
+      .sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : 0));
+    const balance = Math.max(0, Math.round((Number(L.balance) - pay * sched.length) * 100) / 100);
     const original = Number(L.original) || 0, paid = Math.max(0, original - balance);
     const left = balance > 0.005 ? Math.ceil(balance / pay - 1e-9) : 0;
-    // next payment: first scheduled due date after the last payment not yet covered by a posted debit (or, if estimated, not yet passed)
     let next = null, nextAmt = 0;
     if (balance > 0.005) {
-      const covered = posted.slice();
       for (let k = 0; k < 600; k++) {
-        const d = addMonthsDate(L.nextDue, k); if (d <= last) continue;
-        const i = covered.findIndex((p) => Math.abs(daysBetween(d, p.d)) <= 6);
-        if (i >= 0) { covered.splice(i, 1); continue; }
-        if (estimated && d <= now) continue;
-        next = d; break;
+        const d = k === 0 ? L.nextDue : scheduledDue(addMonths(L.nextDue.slice(0, 7), k));
+        if (d > now && d > asOf) { next = d; break; }
       }
       nextAmt = Math.min(pay, balance);
     }
-    const payoffDate = left && next ? addMonthsDate(next, left - 1) : null;
+    const payoffDate = left && next ? (left === 1 ? next : scheduledDue(addMonths(next.slice(0, 7), left - 1))) : null;
     const finalPay = left ? Math.round((balance - pay * (left - 1)) * 100) / 100 : 0;
-    return { L, history, posted, sched, estimated, cibcStale, balance, original, paid, pctPaid: original ? paid / original : 0, left, next, nextAmt,
-      payoffDate, finalPay, pay };
+    return { L, history, sched, balance, original, paid, pctPaid: original ? paid / original : 0, left, next, nextAmt, payoffDate, finalPay, pay };
   }
 
   /* ---------- small components ---------- */
@@ -269,7 +260,7 @@
   function flagsFor(M) {
     const out = [], now = M.now, ym = now.slice(0, 7), A = M.meta.accounts || [];
     (M.meta.connections || []).forEach((c) => {
-      if (c.status !== "active") {
+      if (c.status !== "active" && !/cibc/i.test(c.inst || "")) {
         const last = A.filter((a) => a.inst === c.inst).reduce((m, a) => (a.lastTx && a.lastTx > m ? a.lastTx : m), "");
         out.push({ tone: "warn", icon: "🔌", title: c.inst + " connection needs reconnecting", text: "Its balances and transactions are stale" + (last ? " (latest transaction " + shortDate(last) + ")" : "") + ". Spending from it may be missing." });
       }
@@ -278,15 +269,6 @@
     if (adv.length) out.push({ tone: "bad", icon: "🔥", title: "Cash advances are charging interest", text: adv.map((t) => fmt(t.a, 0) + " on " + shortDate(t.d)).join(", ") + ". Cash advances accrue interest from day one, so paying them down first saves the most." });
     const intr = M.tx.filter((t) => t.k === "fixed" && t.c === "fees" && /INTEREST|ADV/i.test(t.raw || t.n) && t.d.slice(0, 7) === ym && t.a < 0);
     if (intr.length) out.push({ tone: "warn", icon: "💸", title: "Interest charged this month: " + fmt(-sum(intr, (t) => t.a), 2), text: intr.map((t) => t.n + " (" + shortDate(t.d) + ")").join(", ") });
-    const share = M.ref.mortgage && M.ref.mortgage.share;
-    if (share) {
-      const got = M.tx.filter((t) => t.k === "xfer" && t.c === "share" && t.a < 0 && t.d.slice(0, 7) === ym);
-      const prev = M.tx.filter((t) => t.k === "xfer" && t.c === "share" && t.a < 0 && t.d.slice(0, 7) === addMonths(ym, -1));
-      const usualDay = prev.length ? Number(prev[0].d.slice(8, 10)) : 16;
-      const from = M.acctBy[M.ref.mortgage.shareFrom];
-      if (!got.length) out.push({ tone: Number(now.slice(8, 10)) > usualDay + 2 ? "bad" : "info", icon: "🏠", title: "Mortgage share (" + fmt(share, 0) + ") not seen yet this month",
-        text: "Usually around the " + usualDay + "th." + (from && from.stale ? " That account's connection is stale, so it may already have gone through." : "") });
-    }
     const unclear = M.tx.filter((t) => t.f === "unclear" && !t.ov && daysBetween(t.d, now) <= 45);
     if (unclear.length) out.push({ tone: "info", icon: "🏷️", title: unclear.length + " e-transfer" + (unclear.length > 1 ? "s" : "") + " to tag", text: "Recipient isn't shown, so they're counted under " + ((M.catBy.misc || {}).label || "misc") + ". Open one in Transactions to recategorize or exclude it." });
     const by = M.byMonthCat[ym] || {};
@@ -342,9 +324,9 @@
       <div className="fin-grid two-sm">
         <section className="fin-card"><h3>Net worth<span className="fin-sp"></span><button className="btn quiet sm" onClick=${() => go("accounts")}>Accounts ›</button></h3>
           <div className=${"fin-big " + (B.net >= 0 ? "fin-pos" : "")}>${money(B.net, 0)}</div>
-          <p className="fin-cap">${B.home ? "Includes your share of the home and mortgage" : "Excludes the home and mortgage. Add a home value in settings to include them."}</p>
-          <dl className="fin-kv"><dt>Cash</dt><dd>${fmt(B.cash, 0)}</dd><dt>Investments</dt><dd>${fmt(B.invest, 0)}</dd><dt>Cards owed</dt><dd>${money(-B.cards, 0)}</dd>
-            <dt>Student line</dt><dd>${money(-B.loc, 0)}</dd><dt>Mortgage (your ${pct(B.share)})</dt><dd>${money(-B.mtgShare, 0)}</dd><dt><b>Total owed</b></dt><dd><b>${fmt(B.owed, 0)}</b></dd></dl>
+          <p className="fin-cap">Linked Scotia accounts only. CIBC isn't tracked, and investments at Wealthsimple aren't linked.</p>
+          <dl className="fin-kv"><dt>Cash</dt><dd>${fmt(B.cash, 0)}</dd>${B.invest ? html`<${React.Fragment}><dt>Investments</dt><dd>${fmt(B.invest, 0)}</dd></${React.Fragment}>` : null}<dt>Cards owed</dt><dd>${money(-B.cards, 0)}</dd>
+            <dt>Student line</dt><dd>${money(-B.loc, 0)}</dd><dt><b>Total owed</b></dt><dd><b>${fmt(B.owed, 0)}</b></dd></dl>
         </section>
         <section className="fin-card"><h3>Coming up<span className="fin-sp"></span><button className="btn quiet sm" onClick=${() => go("bills")}>Bills ›</button></h3>
           <div className="fin-list">${up.length ? up.map((u, i) => html`<div key=${i} className="fin-up"><div className="fin-date"><b>${u.d.slice(8, 10)}</b><small>${monthName(u.d.slice(0, 7), true)}</small></div>
@@ -399,7 +381,7 @@
         })}</div></section>
       <div className="fin-grid two-sm">
         <section className="fin-card"><h3>Income this month</h3><div className="fin-mid fin-num fin-pos">${fmt(income, 2)}</div><p className="fin-cap">Expected about ${fmt(M.income, 0)}/mo take-home (paid twice a month)</p></section>
-        <section className="fin-card"><h3>Bills & fixed (not in budget)</h3><div className="fin-mid fin-num">${fmt(fixedSum, 2)}</div><p className="fin-cap">${fixed.length} charges: internet, phone, insurance, parking, fees. The mortgage share, loan and card payments are left out too.</p></section>
+        <section className="fin-card"><h3>Bills & fixed (not in budget)</h3><div className="fin-mid fin-num">${fmt(fixedSum, 2)}</div><p className="fin-cap">${fixed.length} charges: internet, phone, insurance, parking, fees. Transfers to CIBC for rent and the NSLSC loan, and loan and card payments, are left out of the budget.</p></section>
       </div>
     </div>`;
   }
@@ -581,7 +563,7 @@
   /* ---------- Accounts & debts ---------- */
   function AccountsView({ M, onSettings }) {
     const B = balances(M), A = M.meta.accounts || [];
-    const loc = A.find((a) => a.type === "loan"), mtg = B.mtg, plan = M.ref.loan || {};
+    const loc = A.find((a) => a.type === "loan"), plan = M.ref.loan || {};
     const startYm = addMonths(M.now.slice(0, 7), 1);
     const [P, setP] = useState("0"), [S, setS] = useState(String(plan.staffPayment || 0)), [L, setL] = useState("0");
     const rate = loc ? loc.rate || plan.rate || 0 : 0, bal = loc ? loc.balance || 0 : 0;
@@ -596,12 +578,13 @@
           <span className=${"fin-amt" + (a.type === "card" && a.balance < 0 ? " fin-pos" : "")}>${a.balance == null ? "—" : a.type === "card" && a.balance < 0 ? fmt(a.balance, 2) + " credit" : fmt(a.balance, 2)}</span></div>`)}</div></section>`; };
     return html`<div className="or-panel">
       <div className="fin-grid four">
-        <div className="fin-card fin-tile"><p className="fin-lbl">Net worth</p><div className="fin-mid fin-num">${money(B.net, 0)}</div><p className="fin-cap">${B.home ? "incl. home share" : "excl. home & mortgage"}</p></div>
+        <div className="fin-card fin-tile"><p className="fin-lbl">Net worth</p><div className="fin-mid fin-num">${money(B.net, 0)}</div><p className="fin-cap">linked Scotia accounts</p></div>
         <div className="fin-card fin-tile"><p className="fin-lbl">Cash</p><div className="fin-mid fin-num fin-pos">${fmt(B.cash, 0)}</div><p className="fin-cap">chequing accounts</p></div>
-        <div className="fin-card fin-tile"><p className="fin-lbl">Invested</p><div className="fin-mid fin-num">${fmt(B.invest, 0)}</div><p className="fin-cap">RRSP, TFSA, FHSA</p></div>
-        <div className="fin-card fin-tile"><p className="fin-lbl">Total owed</p><div className="fin-mid fin-num fin-neg">${fmt(B.owed, 0)}</div><p className="fin-cap">cards, line, your mortgage share</p></div>
+        <div className="fin-card fin-tile"><p className="fin-lbl">Invested</p><div className="fin-mid fin-num">${fmt(B.invest, 0)}</div><p className="fin-cap">Wealthsimple not linked</p></div>
+        <div className="fin-card fin-tile"><p className="fin-lbl">Total owed</p><div className="fin-mid fin-num fin-neg">${fmt(B.owed, 0)}</div><p className="fin-cap">cards and student line</p></div>
       </div>
       ${group("cash", "Chequing")}${group("card", "Credit cards")}${group("invest", "Investments")}
+      ${!A.some((a) => a.type === "invest") ? html`<section className="fin-card"><h3>📈 Investments</h3><p className="fin-cap">Your investments are mostly at Wealthsimple, which isn't linked, so they aren't shown here.</p></section>` : null}
       ${loc ? html`<section className="fin-card"><h3>🎓 ${loc.label}<span className="fin-sp"></span><span className="fin-num" style=${{ fontSize: 14 }}>${fmt(bal, 2)}</span></h3>
         <dl className="fin-kv"><dt>Rate</dt><dd>${rate}%${plan.rateNote ? " (" + plan.rateNote + ")" : ""}</dd><dt>Interest this month</dt><dd>${fmt(bal * rate / 1200, 2)}</dd><dt>Interest per day</dt><dd>${fmt(bal * rate / 36500, 2)}</dd></dl>
         <h3 style=${{ marginTop: 6 }}>Payoff calculator</h3>
@@ -616,11 +599,6 @@
           <div className=${saved > 1 ? "good" : ""}><span className="fin-lbl">vs paying nothing until staff</span><b className="fin-mid fin-num">${saved >= 0 ? fmt(saved, 0) + " saved" : fmt(-saved, 0) + " more"}</b><span className="fin-cap" style=${{ color: "inherit" }}>${sooner > 0 ? sooner + " months sooner" : sooner < 0 ? -sooner + " months later" : "same finish"}</span></div></div>
         <p className="fin-cap">Interest compounds monthly at ${rate}%. Baseline: interest capitalises until ${plan.trainingEnd}, then ${fmt(plan.staffPayment || 0, 0)}/month.</p>
       </section>` : null}
-      ${mtg ? html`<section className="fin-card"><h3>🏠 Mortgage<span className="fin-sp"></span><button className="btn quiet sm" onClick=${onSettings}>Edit share</button></h3>
-        <dl className="fin-kv"><dt>Balance (whole mortgage)</dt><dd>${fmt(mtg.balance, 2)}</dd><dt>Rate</dt><dd>${mtg.rate}%</dd><dt>Payment</dt><dd>${fmt(mtg.minPay, 2)}${mtg.nextDue ? " · due " + shortDate(mtg.nextDue) : ""}</dd>
-          <dt>Your monthly share</dt><dd>${fmt(M.ref.mortgage ? M.ref.mortgage.share : 0, 0)} (${pct(B.share)})</dd><dt>Your share of the balance</dt><dd>${fmt(B.mtgShare, 0)}</dd>
-          <dt>Interest this month (whole)</dt><dd>${fmt(mtg.balance * mtg.rate / 1200, 0)}</dd>${B.home ? html`<${React.Fragment}><dt>Your home equity</dt><dd>${money(B.home - B.mtgShare, 0)}</dd></${React.Fragment}>` : null}</dl>
-        <p className="fin-cap">Your share is worked out from your ${fmt(M.ref.mortgage ? M.ref.mortgage.share : 0, 0)} of the ${fmt(mtg.minPay, 0)} payment. Change it, or add the home's value, in settings.</p></section>` : null}
     </div>`;
   }
 
@@ -634,7 +612,7 @@
     return html`<div className="or-panel">
       <section className="fin-card fin-hero" aria-label="Student loan balance">
         <div className="fin-hero-row">
-          <div><p className="fin-lbl">Amount left${S.estimated ? " · estimated" : ""}</p>
+          <div><p className="fin-lbl">Amount left</p>
             <div className="fin-big fin-num">${fmt(S.balance, 2)}</div>
             <p className="fin-cap">${L.type} · ${L.lender} loan ${L.loanNumber} · ${L.status}</p></div>
           <${Ring} value=${S.pctPaid * 10} max=${10} size=${86} light label=${pct(S.pctPaid)} sub="paid" />
@@ -643,7 +621,6 @@
         <div className="fin-sum"><span className="fin-cap">${fmt(S.paid, 2)} paid off since repayment started</span>
           <span className="fin-cap">of ${fmt(S.original, 2)} original</span></div>
       </section>
-      ${S.estimated ? html`<div className="fin-flag warn"><span>⏳</span><div><b>Balance is estimated</b><span>${S.sched.length} scheduled payment${S.sched.length > 1 ? "s" : ""} since ${longDate(L.lastPayment)} ${S.sched.length > 1 ? "have" : "has"} come due, but only ${S.posted.length} NSLSC debit${S.posted.length === 1 ? "" : "s"} ${S.posted.length === 1 ? "shows" : "show"} in your bank data${S.cibcStale ? " (the CIBC connection needs reconnecting)" : ""}. The balance assumes the scheduled payments went through.</span></div></div>` : null}
       <div className="fin-grid four">
         <div className="fin-card fin-tile"><p className="fin-lbl">Next payment</p><div className="fin-mid fin-num">${S.next ? fmt(S.nextAmt, 2) : "—"}</div><p className="fin-cap">${S.next ? "due " + longDate(S.next) : "Loan paid off"}</p></div>
         <div className="fin-card fin-tile"><p className="fin-lbl">Projected payoff</p><div className="fin-mid">${S.payoffDate ? monthName(S.payoffDate.slice(0, 7)) : "Paid off"}</div><p className="fin-cap">${S.left ? S.left + " payment" + (S.left > 1 ? "s" : "") + " left" + (S.payoffDate ? " · last on " + shortDate(S.payoffDate) : "") : ""}</p></div>
@@ -652,7 +629,7 @@
       </div>
       <section className="fin-card"><h3>🎓 Loan details<span className="fin-sp"></span><span className="fin-badge ok">${L.status}</span></h3>
         <dl className="fin-kv">
-          <dt>Amount owing${S.estimated ? " (estimated)" : ""}</dt><dd>${fmt(S.balance, 2)}</dd>
+          <dt>Amount owing</dt><dd>${fmt(S.balance, 2)}</dd>
           <dt>Canada Student Loan portion</dt><dd>${fmt(canadaLeft, 2)} at ${L.canadaRate}%</dd>
           <dt>Ontario portion</dt><dd>${fmt(L.ontarioOwing || 0, 2)}</dd>${Number(L.ontarioOwing || 0) === 0 && L.ontarioRate != null ? html`<${React.Fragment}><dt></dt><dd className="fin-mut" style=${{ fontSize: 12 }}>Ontario rate ${L.ontarioRate}%, not applicable</dd></${React.Fragment}>` : null}
           <dt>Original repayment amount</dt><dd>${fmt(S.original, 2)}</dd>
@@ -662,15 +639,15 @@
           <dt>NSLSC estimate</dt><dd>${L.remainingMonthsNslsc} months left (as of ${shortDate(L.asOf)})</dd>
           ${S.left && Math.abs(S.finalPay - S.pay) > 0.005 ? html`<${React.Fragment}><dt>Final payment</dt><dd>${fmt(S.finalPay, 2)}</dd></${React.Fragment}>` : null}
         </dl>
-        <p className="fin-cap">NSLSC figures are from your loan page, correct as of ${longDate(L.asOf)}. After that, the balance drops by ${fmt(S.pay, 2)} for each NSLSC debit that posts.</p>
+        <p className="fin-cap">NSLSC figures are from your loan page, correct as of ${longDate(L.asOf)}. After that, the balance drops by ${fmt(S.pay, 2)} on each scheduled payment date, since each payment is assumed to go through on schedule.</p>
       </section>
       <div className="fin-flag info"><span>💡</span><div><b>This loan is interest-free</b><span>It charges ${L.canadaRate}% interest, so extra money does more on the Scotia student line${loc.rate ? ", which charges " + loc.rate + "%" : ""}. Keep paying this one at ${fmt(S.pay, 2)}/month and put spare payments toward the student line first.</span></div></div>
       <section className="fin-card"><h3>Payment history<span className="fin-sp"></span><span className="fin-num" style=${{ fontSize: 14 }}>${S.history.length} payments · ${fmt(histTotal, 2)}</span></h3>
         <div className="fin-list">${S.history.map((p) => html`<div key=${p.id || p.d} className="fin-li"><span className="fin-ico">🎓</span>
-          <span className="fin-main"><span className="fin-t">NSLSC pre-authorized debit</span><span className="fin-s">${dayLabel(p.d)}, ${p.d.slice(0, 4)} · ${L.acctLabel}</span></span>
+          <span className="fin-main"><span className="fin-t">NSLSC pre-authorized debit${p.scheduled ? html`<span className="fin-badge ok">scheduled</span>` : null}</span><span className="fin-s">${dayLabel(p.d)}, ${p.d.slice(0, 4)} · ${L.acctLabel}${p.scheduled ? " · assumed paid on schedule" : ""}</span></span>
           <span className="fin-amt">${fmt(p.a, 2)}</span></div>`)}
-          ${!S.history.length ? html`<p className="fin-cap">No NSLSC debits found in your bank data yet.</p>` : null}</div>
-        <p className="fin-cap">Every "PREAUTHORIZED DEBIT NSLSC" from your CIBC history. Payments come out at month end or on the 1st, so some months show two and others none.</p>
+          ${!S.history.length ? html`<p className="fin-cap">No payments recorded yet.</p>` : null}</div>
+        <p className="fin-cap">Payments recorded up to ${longDate(L.asOf)}, then each scheduled payment once its date passes (assumed paid on schedule). Payments come out at month end or on the 1st, so some months show two and others none.</p>
       </section>
     </div>`;
   }
@@ -756,17 +733,15 @@
     </${Dialog}>`;
   }
   function SettingsDialog({ M, onSave, onClose }) {
-    const s = M.settings, B = balances(M);
-    const [v, setV] = useState({ income: s.income != null ? String(s.income) : "", homeValue: s.homeValue ? String(s.homeValue) : "", mortgageShare: s.mortgageShare != null ? String(s.mortgageShare) : "" });
+    const s = M.settings;
+    const [v, setV] = useState({ income: s.income != null ? String(s.income) : "" });
     const set = (k) => (e) => setV(Object.assign({}, v, { [k]: e.target.value }));
     return html`<${Dialog} title="Finance settings" onClose=${onClose}>
       <div className="fin-form">
         <label className="field"><span className="field-label">Monthly take-home pay <span className="opt">(blank = ${fmt(M.ref.income || 0, 2)})</span></span><input className="input" inputMode="decimal" value=${v.income} onChange=${set("income")} /></label>
-        <label className="field"><span className="field-label">Home value <span className="opt">(optional, adds your home equity to net worth)</span></span><input className="input" inputMode="decimal" value=${v.homeValue} onChange=${set("homeValue")} /></label>
-        <label className="field"><span className="field-label">Your share of the home and mortgage (%) <span className="opt">(blank = ${pct(B.share)}, from your payment share)</span></span><input className="input" inputMode="decimal" value=${v.mortgageShare} onChange=${set("mortgageShare")} /></label>
       </div>
       <p className="fin-cap">Data comes from your bank feed, refreshed daily. Last refresh ${M.meta.generatedAt ? new Date(M.meta.generatedAt).toLocaleString("en-CA", { dateStyle: "medium", timeStyle: "short" }) : "unknown"}.</p>
-      <div style=${{ display: "flex", justifyContent: "flex-end" }}><button className="btn primary" onClick=${() => onSave({ income: v.income === "" ? null : Number(v.income), homeValue: v.homeValue === "" ? null : Number(v.homeValue), mortgageShare: v.mortgageShare === "" ? null : Number(v.mortgageShare), at: Date.now() })}>Save</button></div>
+      <div style=${{ display: "flex", justifyContent: "flex-end" }}><button className="btn primary" onClick=${() => onSave(Object.assign({}, s, { income: v.income === "" ? null : Number(v.income), at: Date.now() }))}>Save</button></div>
     </${Dialog}>`;
   }
 

@@ -25,6 +25,7 @@ function seed() {
     "data/users/patrick/tmxd76865u27s9e": ["tasks", task("Read the brief", 2, { details: "Bring the list", done: true, completedAt: 2 })],
     "data/users/patrick/other": ["tasks", task("Unrelated errand", 4, { notes: "not on the trip" })],
     "lt-prefs/trips/punta": ["prefs", { name: "Punta Cana", start: "2026-12-25", end: "2027-01-01", taskIds: ["s4-28", "tmxd76865u27s9e", "not-on-board"], createdAt: 1, updatedAt: 1 }],
+    "lt-prefs/trips/quiet": ["prefs", { name: "Quiet week", start: "2026-12-28", end: "2026-12-30", taskIds: ["tmxd76865u27s9e"], createdAt: 1, updatedAt: 1 }],
     "lt-prefs/trips/old": ["prefs", { name: "Old Trip", start: "2026-01-01", end: "2026-01-08", taskIds: ["s4-28"], createdAt: 1, updatedAt: 1 }],
     "lt-prefs/tiered-tasks-showdone": ["prefs", { v: "0" }],
   };
@@ -147,8 +148,13 @@ try {
 
   const punta = page.locator("section.trip", { has: page.locator("#trip-h-punta") });
   if (!(await punta.getByText("Pack the checklist").count())) fail("open trip task missing from the section");
-  if (!(await punta.getByText("Read the brief").count())) fail("done trip task disappeared from the section");
+  if (await punta.getByText("Read the brief").count()) fail("done task is showing in the trip section while Show completed is off");
   if (!(await punta.getByText("not-on-board").count())) fail("missing task id was dropped from the section");
+  const quiet = page.locator("section.trip", { has: page.locator("#trip-h-quiet") });
+  if (!(await quiet.getByRole("heading", { name: "Before Quiet week (Dec 28 to Dec 30)" }).count())) fail("trip heading hidden when every task is done");
+  if (await quiet.getByText("Read the brief").count()) fail("done task is showing in an all-done trip section");
+  if (!(await quiet.getByText("All done here. 1 completed task is hidden.").count())) fail("all-done line missing");
+  if (state.docs["lt-prefs/trips/quiet"].d.taskIds.join(",") !== "tmxd76865u27s9e") fail("hiding a done task removed it from the trip");
   if (await page.locator("#tier-2").getByText("Read the brief").count()) fail("done task is showing in its tier while Show completed is off");
   if (!(await page.locator("#tier-1").getByText("Pack the checklist").count())) fail("trip task is missing from its tier");
   if (!(await page.locator("#tier-4").getByText("Unrelated errand").count())) fail("unrelated task missing");
@@ -165,7 +171,7 @@ try {
   if (!(await waitUntil(() => state.changes.some((c) => c.p === "data/users/patrick/s4-28" && c.d && c.d.done === true)))) {
     fail("marking done did not save the task");
   }
-  if (!(await punta.locator(".row.done", { hasText: "Pack the checklist" }).count())) fail("completed trip task left the section");
+  if (await punta.getByText("Pack the checklist").count()) fail("completed task is still listed in the trip section while Show completed is off");
   if (await page.locator("#tier-1").getByText("Pack the checklist").count()) fail("completed task still listed in the tier while Show completed is off");
   const doneChange = state.changes.find((c) => c.p === "data/users/patrick/s4-28" && c.d && c.d.done === true);
   if (!doneChange) fail("marking done did not save the task");
@@ -177,6 +183,10 @@ try {
   await page.getByText("Show completed").click();
   if (!(await page.locator("#tier-1").getByText("Pack the checklist").count())) fail("done task did not return to its tier when Show completed is on");
   if (!(await page.locator("#tier-2").getByText("Read the brief").count())) fail("already-done trip task missing from its tier when Show completed is on");
+  if (!(await punta.getByText("Pack the checklist").count())) fail("done task stayed hidden in the trip section after Show completed was turned on");
+  if (!(await punta.getByText("Read the brief").count())) fail("done trip task stayed hidden after Show completed was turned on");
+  if (!(await quiet.getByText("Read the brief").count())) fail("all-done trip did not list its task after Show completed was turned on");
+  if (state.docs["lt-prefs/trips/punta"].d.taskIds.join(",") !== "s4-28,tmxd76865u27s9e,not-on-board") fail("showing completed tasks changed the trip id list");
 
   await page.getByRole("button", { name: "Add trip" }).click();
   await page.locator("#trip-name").fill("Montreal");
@@ -223,6 +233,11 @@ try {
   await page.getByRole("heading", { name: "Before Montreal (Dec 20 to Dec 22)" }).waitFor({ state: "detached", timeout: 5000 });
   if (!(await page.locator("#tier-4").getByText("Unrelated errand").count())) fail("ending a trip removed a task from its tier");
   if (!(await waitUntil(() => state.docs[tripDoc[0]].d == null))) fail("ending a trip did not clear only the trip document");
+
+  page.once("dialog", (dialog) => dialog.accept());
+  await quiet.getByRole("button", { name: "End trip" }).click();
+  await page.locator("#trip-h-quiet").waitFor({ state: "detached", timeout: 5000 });
+  if (state.docs["data/users/patrick/tmxd76865u27s9e"].d == null) fail("ending an all-done trip deleted its task");
 
   page.once("dialog", (dialog) => dialog.accept());
   await punta.getByRole("button", { name: "End trip" }).click();

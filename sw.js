@@ -1,6 +1,6 @@
 /* Life Tracker service worker. Caches the app shell and its CDN libraries so the app opens offline.
  * Never caches your data: sync calls to Google (script.google.com) always go to the network. */
-const VERSION = "c4e8a91b27";
+const VERSION = "e6b14c8a30";
 const SHELL_CACHE = "lt-shell-" + VERSION;
 const RUNTIME_CACHE = "lt-runtime-v1";
 const SHELL = ["./", "index.html", "lt-sync.js", "trips.js", "finance.js", "finance.css", "research.js", "research.css", "manifest.webmanifest", "icons/apple-touch-icon.png", "icons/favicon-64.png", "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-192.png", "icons/maskable-512.png"];

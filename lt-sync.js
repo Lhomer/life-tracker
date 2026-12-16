@@ -1,6 +1,8 @@
-/* Life Tracker sync layer (v1.2.0: adds the finance and research datasets).
- * Stands in for the Claude artifact storage the app was written for (window.claude.use("db"/"user"/"downloads")),
- * so the app code itself is unchanged. Local-first: every document lives in IndexedDB on this device and the app
+/* Life Tracker sync layer (v1.3.0: trip lists sync as their own documents in the prefs dataset,
+ * at lt-prefs/trips/<id>. They are not a new dataset, so the Apps Script does not need a redeploy.
+ * Task documents are unchanged.
+ * Stands in for the Claude artifact storage the app was written for (window.claude.use("db"/"user"/"downloads")).
+ * Local-first: every document lives in IndexedDB on this device and the app
  * reads/writes it instantly; changes sync to Patrick's private Google Drive (Apps Script backend) on load, focus,
  * reconnect, every change and every 45 s while open. Conflicts merge per document: the newest edit of each task /
  * observation / case wins, so edits to different records on phone and laptop never overwrite each other.
@@ -38,7 +40,7 @@
   var parentOf = function (p) { var i = p.lastIndexOf("/"); return i < 0 ? "" : p.slice(0, i); };
   var idOf = function (p) { return p.slice(p.lastIndexOf("/") + 1); };
   function dsOf(p) {
-    if (p.indexOf("lt-prefs/") === 0) return "prefs";
+    if (p.indexOf("lt-prefs/") === 0) return "prefs"; // show-completed, and trip documents at lt-prefs/trips/<id>
     var s = p.split("/");
     if (s[3] === "finance") return "finance"; // private finance dataset (snapshot from the bank feed + Patrick's edits)
     if (s[3] === "research") return "research"; // private research dataset (read-only project overview pushed by research_push.py)

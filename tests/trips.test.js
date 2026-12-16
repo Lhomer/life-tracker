@@ -67,6 +67,7 @@ assert.match(html, /Before \$\{window\.TripEngine\.heading\(trip\)\}|TripEngine\
 
 const sw = fs.readFileSync(path.join(root, "sw.js"), "utf8");
 assert.match(sw, /trips\.js/);
-assert.doesNotMatch(sw, /93723bfb15/);
+assert.doesNotMatch(sw, /93723bfb15|c4e8a91b27/);
+assert.match(sw, /const VERSION = "e6b14c8a30"/);
 
 console.log("trips.test.js ok");

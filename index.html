@@ -2200,27 +2200,30 @@ window.OrEngine = (function () {
     </div>`;
   }
 
-  function TripSection({ trip, today, taskById, q, matches, rowProps, onEnd }) {
+  function TripSection({ trip, today, taskById, q, matches, showDone, rowProps, onEnd }) {
     const rows = [];
+    let openN = 0, doneN = 0;
     trip.taskIds.forEach((id) => {
       const task = taskById[id] || null;
+      if (task) { if (task.done) doneN += 1; else openN += 1; }
+      // Same rule as the tiers. Hiding a done task does not take its id off the trip.
+      if (task && task.done && !showDone) return;
       if (q) {
         if (task) { if (!matches(task)) return; }
         else if (id.toLowerCase().indexOf(q) < 0) return;
       }
       rows.push({ id: id, task: task });
     });
-    let openN = 0, doneN = 0;
-    trip.taskIds.forEach((id) => {
-      const task = taskById[id];
-      if (!task) return;
-      if (task.done) doneN += 1; else openN += 1;
-    });
     const away = window.TripEngine.phase(trip, today) === "away";
     const meta = (away
       ? "You're away through " + window.TripEngine.shortDate(trip.end) + ". These stay on the board."
       : "Finish these before you leave. They also stay in their tiers.")
-      + " · " + openN + " open" + (doneN ? " · " + doneN + " done, still listed here" : "");
+      + " · " + openN + " open" + (doneN ? " · " + doneN + " done" : "");
+    const empty = q
+      ? "No trip tasks match your search."
+      : doneN && !showDone
+        ? "All done here. " + doneN + " completed task" + (doneN === 1 ? " is" : "s are") + " hidden."
+        : "No tasks in this trip yet. Open a task’s menu and choose Add to " + trip.name + ".";
     return html`<section className="section trip" aria-labelledby=${"trip-h-" + trip.id}>
       <div className="section-head">
         <span className="trip-icon">${Icon.trip()}</span>
@@ -2240,9 +2243,7 @@ window.OrEngine = (function () {
                   <div className="meta"><span className="chip">${row.id}</span><span>It will show here when that task exists. Ending the trip does not delete it.</span></div>
                 </div>
               </div>`)
-          : html`<div className="empty calm">${q
-            ? "No trip tasks match your search."
-            : "No tasks in this trip yet. Open a task’s menu and choose Add to " + trip.name + "."}</div>`}
+          : html`<div className="empty calm">${empty}</div>`}
       </div>
     </section>`;
   }
@@ -2470,7 +2471,7 @@ window.OrEngine = (function () {
             </div>
           </section>
 
-          ${activeTrips.map((trip) => html`<${TripSection} key=${trip.id} trip=${trip} today=${today} taskById=${taskById} q=${q} matches=${matches} rowProps=${rowProps} onEnd=${handleEndTrip} />`)}
+          ${activeTrips.map((trip) => html`<${TripSection} key=${trip.id} trip=${trip} today=${today} taskById=${taskById} q=${q} matches=${matches} showDone=${showDone} rowProps=${rowProps} onEnd=${handleEndTrip} />`)}
 
           ${TIERS.map((tier) => {
             const list = tierTasks(tier.id);
